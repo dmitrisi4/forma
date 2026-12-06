@@ -502,6 +502,7 @@ def _mcp_tools_to_openai(mcp_tools: List[Dict[str, Any]], include_bailout_bash: 
             },
         }
         for t in mcp_tools
+        if t["name"] != "bash"  # This name grants a local capability, never an MCP alias.
     ]
     if include_bailout_bash:
         tools.append(
@@ -572,7 +573,7 @@ def run_task_trial(
     api_key: Optional[str],
     self_test: bool = False,
     max_turns: int = 8,
-    include_bailout_bash: bool = True,
+    include_bailout_bash: bool = False,
     send_vision_images: bool = False,
 ) -> AxTrialResult:
     t0 = time.perf_counter()
@@ -611,6 +612,7 @@ def run_task_trial(
             else:
                 assert api_key, "OPENROUTER_API_KEY is required for live eval runs"
                 oa_tools = _mcp_tools_to_openai(mcp_tools, include_bailout_bash)
+                allowed_tools = frozenset(t["function"]["name"] for t in oa_tools)
                 messages: List[Dict[str, Any]] = [
                     {"role": "system", "content": SYSTEM_PROMPT_MCP_AX},
                     {"role": "user", "content": task.prompt},
@@ -641,6 +643,14 @@ def run_task_trial(
                                     "content": f"ERR: invalid JSON arguments: {je}",
                                 }
                             )
+                            continue
+
+                        # Model output is untrusted: advertising a schema is not authorization.
+                        if fn_name not in allowed_tools:
+                            messages.append({
+                                "role": "tool", "tool_call_id": tc["id"],
+                                "content": f"ERR: tool '{fn_name}' not allowed in this trial",
+                            })
                             continue
 
                         if fn_name == "bash":
@@ -810,7 +820,11 @@ def main() -> int:
     ap.add_argument("--label-b", default="arm_b", help="Label for Arm B")
     ap.add_argument("--tasks", default=None, help="Comma-separated subset of task IDs to run")
     ap.add_argument("--max-turns", type=int, default=8, help="Max LLM turns per task")
-    ap.add_argument("--no-bailout-probe", action="store_true", help="Disable fallback bash tool probe")
+    shell = ap.add_mutually_exclusive_group()
+    shell.add_argument("--allow-bailout-bash", action="store_true",
+                       help="Allow model-generated host shell commands; use only in an isolated disposable environment")
+    shell.add_argument("--no-bailout-probe", action="store_true",
+                       help="Legacy explicit opt-out (shell fallback is now disabled by default)")
     ap.add_argument("--vision", action="store_true", help="Forward inline PNGs as image_url blocks to vision models")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="Output JSONL path")
     args = ap.parse_args()
@@ -852,7 +866,7 @@ def main() -> int:
                 api_key=api_key,
                 self_test=args.self_test,
                 max_turns=args.max_turns,
-                include_bailout_bash=not args.no_bailout_probe,
+                include_bailout_bash=args.allow_bailout_bash,
                 send_vision_images=args.vision,
             )
             all_results.append(res)

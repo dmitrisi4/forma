@@ -684,6 +684,22 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn eval_rejects_long_identifiers_quickly_and_preserves_normal_requests() {
+        let code = format!("{} = 1\n{}", "a".repeat(100_000), "b".repeat(100_000));
+        let body = serde_json::to_vec(&json!({"code": code})).unwrap();
+        let start = Instant::now();
+        let response = handle_eval(&body);
+        assert_eq!(response.status, 422);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let error: Value = serde_json::from_slice(&response.body).unwrap();
+        assert!(error["error"].as_str().unwrap().contains("identifier exceeds"));
+
+        let response = handle_eval(br#"{"code":"p = box(1,1,1)","format":"glb"}"#);
+        assert_eq!(response.status, 200);
+        assert!(response.body.starts_with(b"glTF"));
+    }
+
+    #[test]
     fn read_line_limited_handles_multibyte_utf8_across_buffer_chunks() {
         // Split a 3-byte UTF-8 char ('€' = E2 82 AC) across 2-byte BufReader chunks.
         let payload = "X-Test: €uro\r\n".as_bytes();
