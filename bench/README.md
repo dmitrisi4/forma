@@ -21,6 +21,23 @@ Independent geometric verification, LLM benchmark harnesses, and archived evalua
 
 Run scripts directly from the repository root (e.g. `python3 bench/gate_verify.py`).
 
+## Executing model output
+
+`eval_mcp_ax.py` denies shell fallback by default and rejects tool calls that were
+not advertised for the trial. `--no-bailout-probe` remains an explicit opt-out.
+Use `--allow-bailout-bash` only inside a disposable isolated environment: it grants
+model responses host shell access. A temporary working directory and timeout are
+not a sandbox. Keep personal files, production credentials and unrestricted
+network access out of that environment. The Blender comparison harnesses also
+execute model-generated Python and require the same isolation.
+
+Run the local security regressions without an API key:
+
+```bash
+python3 -m unittest discover -s tests -p test_security_helpers.py
+cargo test --locked -p forma-lang --test security_limits
+```
+
 ## Archived Optimization Scripts & Results
 
 - `results/` stores the raw JSON/JSONL trial logs referenced by [`docs/EXTENDED_BENCHMARK_REPORT.md`](../docs/EXTENDED_BENCHMARK_REPORT.md) and the archived reports in `docs/`.

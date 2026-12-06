@@ -23,6 +23,13 @@ try {
   // 1. JS / WASM ESM Library API
   const specPipe = await getSpec();
   assert.ok(specPipe.includes("Forma-Pipe"), "specPipe contains Forma-Pipe");
+  await assert.rejects(evalPipe(`${"a".repeat(257)} = 1`), /identifier exceeds/);
+  const longName = "a".repeat(128);
+  await assert.rejects(evalPipe(`${longName} = 1\n${"a".repeat(127)}b`), (error) => {
+    assert.match(error.message, /unknown identifier/);
+    assert.doesNotMatch(error.message, /did you mean/);
+    return true;
+  });
   const gbnf = await getSpec({ gbnf: true });
   assert.ok(/root\s+::=/.test(gbnf), "gbnf contains root rule");
   const deformTopic = await getSpecTopic("deform");

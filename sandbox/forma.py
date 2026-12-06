@@ -20,6 +20,7 @@ Example (ChatGPT VM after uploading `forma-sandbox-linux-x86_64.zip`):
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -63,16 +64,19 @@ def _ensure_executable(candidate: Path) -> str | None:
         return str(candidate)
 
     # Fallback for noexec mounts (e.g. /mnt/data in ChatGPT VM or read-only layers):
-    # copy to a writable temp directory and mark executable.
-    tmp_bin = Path(tempfile.gettempdir()) / "forma"
+    # Never use a shared fixed filename: it can be pre-planted or a symlink.
+    tmp_dir = tempfile.TemporaryDirectory(prefix="forma-bin-")
+    tmp_bin = Path(tmp_dir.name) / "forma"
     try:
-        if tmp_bin.resolve() != candidate.resolve():
-            shutil.copy2(candidate, tmp_bin)
-        os.chmod(tmp_bin, 0o755)
+        shutil.copy2(candidate, tmp_bin)
+        os.chmod(tmp_bin, 0o700)
         if _is_runnable(tmp_bin):
+            # Retain this private directory and remove it at interpreter shutdown.
+            atexit.register(tmp_dir.cleanup)
             return str(tmp_bin)
     except OSError:
         pass
+    tmp_dir.cleanup()
     return None
 
 
@@ -95,7 +99,6 @@ def find_binary(bin_path: str | os.PathLike[str] | None = None) -> str:
     candidates.extend(
         [
             here / "forma",
-            Path(tempfile.gettempdir()) / "forma",
             Path("/opt/bin/forma"),  # AWS Lambda Layer default bin path
             Path("/mnt/data/forma"),  # ChatGPT VM uploaded file path
         ]

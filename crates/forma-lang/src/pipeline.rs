@@ -164,6 +164,9 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 let start = i;
                 while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                     i += 1;
+                    if i - start > MAX_IDENTIFIER_LEN {
+                        return Err(format!("line {line}: identifier exceeds limit ({MAX_IDENTIFIER_LEN} bytes)"));
+                    }
                 }
                 let s: String = chars[start..i].iter().collect();
                 out.push((Tok::Ident(s), line));
@@ -272,6 +275,9 @@ impl Val {
 }
 
 const MAX_PARSE_DEPTH: usize = 128;
+const MAX_IDENTIFIER_LEN: usize = 256;
+const MAX_SUGGESTION_NAME_LEN: usize = 64;
+const MAX_SUGGESTION_CELLS: usize = 1_048_576;
 const MAX_BATCH_POINTS: usize = 512;
 const MAX_COMP_ITERS: usize = 512;
 const MAX_TOTAL_COMP_STEPS: usize = 8192;
@@ -305,6 +311,11 @@ fn check_finite(v: f64, ctx: &str) -> Result<f64, String> {
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
+    // Suggestions are optional diagnostics, including for names supplied by a host Scene.
+    // Cap both dimensions before allocating or entering the quadratic loop.
+    if a.len() > MAX_SUGGESTION_NAME_LEN || b.len() > MAX_SUGGESTION_NAME_LEN {
+        return usize::MAX;
+    }
     let ab: Vec<char> = a.chars().collect();
     let bb: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=bb.len()).collect();
@@ -1008,20 +1019,34 @@ impl<'a> Parser<'a> {
                         } else if is_bare_selector_kw(id.as_str()) {
                             Ok(Val::Str(id))
                         } else {
-                            let mut candidates: Vec<String> = self.vars.keys().cloned().collect();
-                            for p in self.scene.part_names() {
-                                if !self.vars.contains_key(&p) {
-                                    candidates.push(p);
+                            let hint = if id.len() > MAX_SUGGESTION_NAME_LEN {
+                                String::new()
+                            } else {
+                                // Filter before cloning/lowercasing host-provided names.
+                                let mut candidates: Vec<String> = self.vars.keys()
+                                    .filter(|k| k.len() <= MAX_SUGGESTION_NAME_LEN)
+                                    .cloned().collect();
+                                for p in self.scene.part_names() {
+                                    if p.len() <= MAX_SUGGESTION_NAME_LEN && !self.vars.contains_key(&p) {
+                                        candidates.push(p);
+                                    }
                                 }
-                            }
-                            let lower = id.to_lowercase();
-                            let best = candidates
-                                .iter()
-                                .map(|k| (edit_distance(&lower, &k.to_lowercase()), k.as_str()))
-                                .min();
-                            let hint = match best {
-                                Some((d, k)) if d <= 2.max(id.len() / 3) => format!(" (did you mean '{k}'?)"),
-                                _ => String::new(),
+                                // Stable order keeps budget-limited diagnostics deterministic.
+                                candidates.sort_unstable();
+                                let lower = id.to_lowercase();
+                                let mut remaining = MAX_SUGGESTION_CELLS;
+                                let best = candidates.iter().filter_map(|k| {
+                                    let cost = lower.len() * k.len();
+                                    if cost > remaining {
+                                        return None;
+                                    }
+                                    remaining -= cost;
+                                    Some((edit_distance(&lower, &k.to_lowercase()), k.as_str()))
+                                }).min();
+                                match best {
+                                    Some((d, k)) if d <= 2.max(id.len() / 3) => format!(" (did you mean '{k}'?)"),
+                                    _ => String::new(),
+                                }
                             };
                             Err(format!("line {line}: unknown identifier '{id}'{hint}"))
                         }
